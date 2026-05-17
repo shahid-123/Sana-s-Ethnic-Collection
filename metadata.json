@@ -1,0 +1,8 @@
+{
+  "name": "Sana's Ethnic Store",
+  "description": "A premium platform for selling ethnic clothing and accessories with dedicated dashboards for store owners and customers.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

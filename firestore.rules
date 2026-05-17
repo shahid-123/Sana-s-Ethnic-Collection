@@ -1,0 +1,155 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // -------------------------------------------------------------------------
+    // GLOBAL HELPERS
+    // -------------------------------------------------------------------------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // Default Deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // USERS COLLECTION
+    // -------------------------------------------------------------------------
+    function isValidUser(data, isCreate) {
+      return data.keys().hasAll(['uid', 'name', 'phone', 'address', 'role', 'createdAt']) &&
+             data.uid == request.auth.uid &&
+             data.name is string && data.name.size() > 0 && data.name.size() <= 100 &&
+             data.phone is string && data.phone.size() <= 20 &&
+             data.address is string && data.address.size() <= 500 &&
+             data.role in ['customer', 'owner'] &&
+             (isCreate ? data.createdAt == request.time : true);
+    }
+
+    match /users/{userId} {
+      allow get: if isOwner(userId);
+      allow create: if isOwner(userId) && isValidUser(incoming(), true) && isValidId(userId);
+      allow update: if isOwner(userId) && (
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'address', 'storeId', 'updatedAt']) &&
+        (incoming().storeId == null || isValidId(incoming().storeId)) &&
+        (incoming().get('updatedAt', null) == null || incoming().updatedAt == request.time) &&
+        incoming().uid == existing().uid &&
+        incoming().role == existing().role &&
+        incoming().createdAt == existing().createdAt
+      );
+    }
+
+    // -------------------------------------------------------------------------
+    // STORES COLLECTION
+    // -------------------------------------------------------------------------
+    function isValidStore(data, isCreate) {
+      return data.keys().hasAll(['ownerId', 'name', 'phone', 'address', 'createdAt']) &&
+             data.ownerId == request.auth.uid &&
+             data.name is string && data.name.size() > 0 && data.name.size() <= 100 &&
+             data.phone is string && data.phone.size() <= 20 &&
+             data.address is string && data.address.size() > 0 && data.address.size() <= 500 &&
+             (data.get('description', '') is string) && (data.get('description', '').size() <= 2000) &&
+             (data.get('imageUrl', '') is string) && (data.get('imageUrl', '').size() <= 1000000) && // Allow larger base64 for now
+             (isCreate ? data.createdAt == request.time : true);
+    }
+
+    match /stores/{storeId} {
+      allow list, get: if true;
+      allow create: if isSignedIn() && isValidStore(incoming(), true) && isValidId(storeId);
+      allow update: if isSignedIn() && isValidId(storeId) && existing().ownerId == request.auth.uid && 
+                      isValidStore(incoming(), false) &&
+                      incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'address', 'description', 'imageUrl', 'updatedAt']) &&
+                      (incoming().get('updatedAt', null) == null || incoming().updatedAt == request.time) &&
+                      incoming().ownerId == existing().ownerId &&
+                      incoming().createdAt == existing().createdAt;
+    }
+
+    // -------------------------------------------------------------------------
+    // PRODUCTS COLLECTION
+    // -------------------------------------------------------------------------
+    function isValidProduct(data, isCreate) {
+      return data.keys().hasAll(['storeId', 'name', 'price', 'createdAt']) &&
+             data.storeId is string && data.storeId.size() > 0 && data.storeId.size() <= 128 &&
+             data.name is string && data.name.size() > 0 && data.name.size() <= 200 &&
+             data.price is number && data.price >= 0 &&
+             (data.get('stock', 0) is number) &&
+             (data.get('description', '') is string) && (data.get('description', '').size() <= 5000) &&
+             (data.get('category', '') is string) && (data.get('category', '').size() <= 100) &&
+             (data.get('imageUrls', []) is list) && (data.get('imageUrls', []).size() <= 10) &&
+             (data.get('sizes', []) is list) && (data.get('sizes', []).size() <= 20) &&
+             (isCreate ? data.createdAt == request.time : true);
+    }
+
+    match /products/{productId} {
+      allow list: if true;
+      allow get: if isValidId(productId);
+      allow create: if isSignedIn() && isValidId(productId) &&
+                    get(/databases/$(database)/documents/stores/$(incoming().storeId)).data.ownerId == request.auth.uid &&
+                    isValidProduct(incoming(), true);
+      allow update: if isSignedIn() && isValidId(productId) &&
+                    get(/databases/$(database)/documents/stores/$(existing().storeId)).data.ownerId == request.auth.uid &&
+                    isValidProduct(incoming(), false) &&
+                    incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'price', 'category', 'imageUrls', 'stock', 'sizes', 'updatedAt']) &&
+                    (incoming().get('updatedAt', null) == null || incoming().updatedAt == request.time) &&
+                    incoming().storeId == existing().storeId &&
+                    incoming().createdAt == existing().createdAt;
+      allow delete: if isSignedIn() && isValidId(productId) &&
+                    get(/databases/$(database)/documents/stores/$(existing().storeId)).data.ownerId == request.auth.uid;
+    }
+
+    // -------------------------------------------------------------------------
+    // ORDERS COLLECTION
+    // -------------------------------------------------------------------------
+    function isValidOrder(data, isCreate) {
+      return data.keys().hasAll(['customerId', 'storeId', 'items', 'total', 'status', 'createdAt']) &&
+             (isCreate ? data.customerId == request.auth.uid : true) &&
+             data.items is list && data.items.size() > 0 && data.items.size() <= 50 &&
+             data.total is number && data.total >= 0 &&
+             (isCreate ? data.status == 'pending' : true) &&
+             (isCreate ? (data.paymentMethod in ['cod', 'online']) : true) &&
+             (isCreate ? (data.paymentStatus == 'unpaid') : true) &&
+             (isCreate ? data.createdAt == request.time : true);
+    }
+
+    match /orders/{orderId} {
+      allow list: if isSignedIn() && (
+        resource.data.customerId == request.auth.uid || 
+        get(/databases/$(database)/documents/stores/$(resource.data.storeId)).data.ownerId == request.auth.uid
+      );
+      allow get: if isSignedIn() && isValidId(orderId) && (
+        resource.data.customerId == request.auth.uid || 
+        get(/databases/$(database)/documents/stores/$(resource.data.storeId)).data.ownerId == request.auth.uid
+      );
+      allow create: if isSignedIn() && isValidId(orderId) && isValidOrder(incoming(), true);
+      allow update: if isSignedIn() && isValidId(orderId) && (
+        // Only owner can update status, delivery date, and payment status
+        get(/databases/$(database)/documents/stores/$(existing().storeId)).data.ownerId == request.auth.uid &&
+        isValidOrder(incoming(), false) &&
+        incoming().diff(existing()).affectedKeys().hasAny(['status', 'deliveryDate', 'paymentStatus', 'updatedAt']) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'deliveryDate', 'paymentStatus', 'updatedAt']) &&
+        (incoming().get('updatedAt', null) == null || incoming().updatedAt == request.time) &&
+        (incoming().get('paymentStatus', 'unpaid') in ['paid', 'unpaid']) &&
+        incoming().status in ['pending', 'accepted', 'ready', 'shipped', 'completed', 'cancelled'] &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().customerId == existing().customerId &&
+        incoming().storeId == existing().storeId
+      );
+    }
+  }
+}
